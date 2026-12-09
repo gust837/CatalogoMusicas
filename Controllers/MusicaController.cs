@@ -97,7 +97,7 @@ namespace CatalogoMusicas.Controllers
             byte ordem = 1;
             foreach (var art in trackSpotify.Artistas)
             {
-                var artista = await _musicaRepository.ObterOuCriarArtistaAsync(art.Nome, art.SpotifyId);
+                var artista = await _musicaRepository.ObterOuCriarArtistaAsync(art.Nome, art.SpotifyId, art.ImagemUrl);
                 novaMusica.MusicaArtista.Add(new MusicaArtista
                 {
                     ArtistaId = artista.Id,
@@ -193,9 +193,14 @@ namespace CatalogoMusicas.Controllers
             };
 
             byte ordem = 1;
-            foreach (var nomeArtista in dto.NomeArtistas.Distinct(StringComparer.OrdinalIgnoreCase))
+            var artistasLimpos = dto.NomeArtistas
+                .Select(n => n.Trim())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var nomeArtista in artistasLimpos)
             {
-                var artista = await _musicaRepository.ObterOuCriarArtistaAsync(nomeArtista.Trim());
+                var artista = await _musicaRepository.ObterOuCriarArtistaAsync(nomeArtista);
                 novaMusica.MusicaArtista.Add(new MusicaArtista
                 {
                     ArtistaId = artista.Id,

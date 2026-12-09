@@ -14,6 +14,7 @@ namespace CatalogoMusicas.DTOs
         public DateOnly? AlbumDataLancamento { get; set; }
         public string? AlbumDataPrecisao { get; set; }
         public List<string> Artistas { get; set; } = new();
+        public List<ArtistaItemDTO> ArtistasDetalhes { get; set; } = new();
         public List<GeneroItemDTO> Generos { get; set; } = new();
 
         public static MusicaRespostaDTO Converter(Musica m) => new()
@@ -31,11 +32,16 @@ namespace CatalogoMusicas.DTOs
                 .OrderBy(ma => ma.Ordem)
                 .Select(ma => ma.Artista.Nome)
                 .ToList(),
+            ArtistasDetalhes = m.MusicaArtista
+                .OrderBy(ma => ma.Ordem)
+                .Select(ma => new ArtistaItemDTO(ma.Artista.Id, ma.Artista.Nome, ma.Artista.ImagemUrl))
+                .ToList(),
             Generos = m.Generos
                 .Select(g => new GeneroItemDTO(g.Id, g.Nome))
                 .ToList()
         };
     }
 
+    public record ArtistaItemDTO(int Id, string Nome, string? ImagemUrl);
     public record GeneroItemDTO(int Id, string Nome);
 }

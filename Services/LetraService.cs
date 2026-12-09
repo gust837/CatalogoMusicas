@@ -82,7 +82,11 @@ namespace CatalogoMusicas.Services
                 return dadosLetra.TraducaoPortugues;
 
             string tituloLimpo = LimparTituloSpotify(titulo);
-            string? traducao = await TraduzirComGeminiAsync(dadosLetra.LetraOriginal, tituloLimpo, artista);
+            string? textoParaTraduzir = dadosLetra.LinhasSincronizadas.Count > 0
+                ? string.Join("\n", dadosLetra.LinhasSincronizadas.Select(l => string.IsNullOrWhiteSpace(l.Texto) ? "♪" : l.Texto))
+                : dadosLetra.LetraOriginal;
+
+            string? traducao = await TraduzirComGeminiAsync(textoParaTraduzir, tituloLimpo, artista);
 
             dadosLetra.TraducaoPortugues = traducao;
             return traducao;
@@ -268,8 +272,9 @@ namespace CatalogoMusicas.Services
 
                 var prompt = $"Analise a letra da música '{titulo}' do artista '{artista}' abaixo.\n" +
                              "Regra 1: Se 100% da letra já estiver em português (sem nenhum verso em inglês ou outro idioma), responda única e exclusivamente a palavra: JA_EM_PORTUGUES\n" +
-                             "Regra 2: Se a letra estiver em outro idioma, ou se for mista (misturar português com inglês ou outro idioma), devolva a letra completa em português do Brasil: mantenha iguais os versos que já estão em português e traduza apenas os versos estrangeiros mantendo o sentido poético/musical, as gírias e exatamente as mesmas quebras de linha.\n" +
-                             "Regra 3: Retorne apenas a letra traduzida pura, sem introduções, sem títulos e sem explicações.\n\n" +
+                             "Regra 2: Se a letra estiver em outro idioma, ou se for mista (misturar português com inglês ou outro idioma), devolva a letra completa em português do Brasil: mantenha iguais os versos que já estão em português e traduza apenas os versos estrangeiros mantendo o sentido poético/musical e as gírias.\n" +
+                             "Regra 3: Mantenha EXATAMENTE a mesma quantidade de linhas e quebras de linha da entrada (uma linha traduzida para cada linha original, sem adicionar nem remover linhas em branco; preserve linhas que contenham apenas ♪).\n" +
+                             "Regra 4: Retorne apenas a letra traduzida pura, sem introduções, sem títulos, sem numeração e sem explicações.\n\n" +
                              letraOriginal;
 
                 var corpo = new

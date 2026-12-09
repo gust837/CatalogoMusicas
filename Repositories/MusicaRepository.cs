@@ -1,4 +1,4 @@
-﻿using CatalogoMusicas.BdContextCatalogo;
+using CatalogoMusicas.BdContextCatalogo;
 using CatalogoMusicas.Interfaces;
 using CatalogoMusicas.Models;
 using Microsoft.EntityFrameworkCore;
@@ -86,17 +86,26 @@ namespace CatalogoMusicas.Repositories
 
         public async Task<(List<Musica> musicas, int total)> ListarPaginado(int pagina = 1, int tamanhoPagina = 10, string? busca = null, int? generoId = null)
         {
+            if (pagina < 1) pagina = 1;
+            if (tamanhoPagina < 1) tamanhoPagina = 10;
+            if (tamanhoPagina > 200) tamanhoPagina = 200;
+
             var query = _context.Musicas.AsNoTracking()
-            .Where(m => m.Ativo)
-            .Include(m => m.Album)
-            .Include(m => m.Generos)
-            .Include(m => m.MusicaArtista)
-                .ThenInclude(ma => ma.Artista)
-            .AsQueryable();
+                .Where(m => m.Ativo)
+                .Include(m => m.Album)
+                .Include(m => m.Generos)
+                .Include(m => m.MusicaArtista)
+                    .ThenInclude(ma => ma.Artista)
+                .AsSplitQuery()
+                .AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(busca))
             {
-                query = query.Where(m => m.Titulo.Contains(busca));
+                var termo = busca.Trim();
+                query = query.Where(m =>
+                    m.Titulo.Contains(termo) ||
+                    (m.Album != null && m.Album.Titulo.Contains(termo)) ||
+                    m.MusicaArtista.Any(ma => ma.Artista.Nome.Contains(termo)));
             }
 
             if (generoId.HasValue && generoId.Value > 0)
@@ -118,26 +127,32 @@ namespace CatalogoMusicas.Repositories
         public async Task<Albun> ObterOuCriarAlbumAsync(string titulo, string? spotifyId, DateOnly? dataLancamento, string? precisao, string? capaUrl)
         {
             Albun? album = null;
+            var tituloLimpo = titulo.Trim();
 
             if (!string.IsNullOrWhiteSpace(spotifyId))
             {
                 album = await _context.Albuns.FirstOrDefaultAsync(a => a.SpotifyId == spotifyId);
             }
-
-            if (album == null)
+            else
             {
-                album = await _context.Albuns.FirstOrDefaultAsync(a => a.Titulo == titulo);
+                album = await _context.Albuns.FirstOrDefaultAsync(a => a.SpotifyId == null && a.Titulo == tituloLimpo);
             }
 
             if (album != null)
             {
+                if (string.IsNullOrWhiteSpace(album.CapaUrl) && !string.IsNullOrWhiteSpace(capaUrl))
+                {
+                    album.CapaUrl = capaUrl;
+                    album.AtualizadoEm = DateTime.Now;
+                    await _context.SaveChangesAsync();
+                }
                 return album;
             }
 
             album = new Albun
             {
-                Titulo = titulo,
-                SpotifyId = spotifyId,
+                Titulo = tituloLimpo,
+                SpotifyId = string.IsNullOrWhiteSpace(spotifyId) ? null : spotifyId,
                 DataLancamento = dataLancamento,
                 DataLancamentoPrecisao = precisao,
                 CapaUrl = capaUrl,
@@ -152,22 +167,32 @@ namespace CatalogoMusicas.Repositories
         public async Task<Artista> ObterOuCriarArtistaAsync(string nome, string? spotifyId = null, string? imageUrl = null)
         {
             Artista? artista = null;
+            var nomeLimpo = nome.Trim();
 
             if (!string.IsNullOrWhiteSpace(spotifyId))
             {
                 artista = await _context.Artistas.FirstOrDefaultAsync(a => a.SpotifyId == spotifyId);
             }
-
-            if (artista == null)
+            else
             {
-                artista = await _context.Artistas.FirstOrDefaultAsync(a => a.Nome == nome);
+                artista = await _context.Artistas.FirstOrDefaultAsync(a => a.SpotifyId == null && a.Nome == nomeLimpo);
             }
 
             if (artista != null)
             {
+                bool alterado = false;
                 if (!string.IsNullOrWhiteSpace(spotifyId) && string.IsNullOrWhiteSpace(artista.SpotifyId))
                 {
                     artista.SpotifyId = spotifyId;
+                    alterado = true;
+                }
+                if (string.IsNullOrWhiteSpace(artista.ImagemUrl) && !string.IsNullOrWhiteSpace(imageUrl))
+                {
+                    artista.ImagemUrl = imageUrl;
+                    alterado = true;
+                }
+                if (alterado)
+                {
                     artista.AtualizadoEm = DateTime.Now;
                     await _context.SaveChangesAsync();
                 }
@@ -176,8 +201,8 @@ namespace CatalogoMusicas.Repositories
 
             artista = new Artista
             {
-                Nome = nome,
-                SpotifyId = spotifyId,
+                Nome = nomeLimpo,
+                SpotifyId = string.IsNullOrWhiteSpace(spotifyId) ? null : spotifyId,
                 ImagemUrl = imageUrl,
                 CriadoEm = DateTime.Now
             };

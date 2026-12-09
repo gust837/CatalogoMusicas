@@ -1,4 +1,4 @@
-﻿/* =====================================================================
+/* =====================================================================
    Catálogo de Músicas (projeto de estudo) - SQL Server (T-SQL)
 
    Correções em relação à versão anterior:
@@ -26,6 +26,7 @@ GO
 
 /* Remove objetos na ordem inversa das dependências */
 DROP VIEW  IF EXISTS dbo.vw_musicas_sem_genero;
+DROP TABLE IF EXISTS dbo.usuario_favoritos;
 DROP TABLE IF EXISTS dbo.musica_generos;
 DROP TABLE IF EXISTS dbo.musica_artistas;
 DROP TABLE IF EXISTS dbo.musicas;
@@ -44,6 +45,7 @@ CREATE TABLE dbo.usuarios (
     email       NVARCHAR(255) NOT NULL CONSTRAINT UQ_usuarios_email UNIQUE,   -- RN01
     senha_hash  VARCHAR(255)  NOT NULL,                                       -- RNF02
     perfil      VARCHAR(10)   NOT NULL CONSTRAINT DF_usuarios_perfil DEFAULT 'USER',
+    foto_url    NVARCHAR(500) NULL,
     ativo       BIT           NOT NULL CONSTRAINT DF_usuarios_ativo  DEFAULT 1, -- RN04
     criado_em   DATETIME2(0)  NOT NULL CONSTRAINT DF_usuarios_criado DEFAULT SYSDATETIME(),
     CONSTRAINT CK_usuarios_perfil CHECK (perfil IN ('ADMIN', 'USER'))
@@ -141,6 +143,14 @@ CREATE TABLE dbo.musica_generos (
     musica_id  INT NOT NULL CONSTRAINT FK_mg_musicas REFERENCES dbo.musicas(id) ON DELETE CASCADE,
     genero_id  INT NOT NULL CONSTRAINT FK_mg_generos REFERENCES dbo.generos(id),
     CONSTRAINT PK_musica_generos PRIMARY KEY (musica_id, genero_id)
+);
+GO
+
+CREATE TABLE dbo.usuario_favoritos (
+    usuario_id INT          NOT NULL CONSTRAINT FK_uf_usuarios REFERENCES dbo.usuarios(id) ON DELETE CASCADE,
+    musica_id  INT          NOT NULL CONSTRAINT FK_uf_musicas  REFERENCES dbo.musicas(id)  ON DELETE CASCADE,
+    criado_em  DATETIME2(0) NOT NULL CONSTRAINT DF_uf_criado   DEFAULT SYSDATETIME(),
+    CONSTRAINT PK_usuario_favoritos PRIMARY KEY (usuario_id, musica_id)
 );
 GO
 

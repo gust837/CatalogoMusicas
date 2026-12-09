@@ -1,4 +1,4 @@
-﻿using CatalogoMusicas.BdContextCatalogo;
+using CatalogoMusicas.BdContextCatalogo;
 using CatalogoMusicas.Interfaces;
 using CatalogoMusicas.Models;
 using CatalogoMusicas.Utils;
@@ -81,6 +81,16 @@ namespace CatalogoMusicas.Repositories
         public async Task<List<Usuario>> Listar()
         {
             return await _context.Usuarios.AsNoTracking().OrderBy(u => u.Nome).ToListAsync();
+        }
+
+        public async Task AtualizarFoto(int id, string? fotoUrl)
+        {
+            var usuarioExistente = await _context.Usuarios.FindAsync(id);
+            if (usuarioExistente != null)
+            {
+                usuarioExistente.FotoUrl = fotoUrl;
+                await _context.SaveChangesAsync();
+            }
         }
     }
 }

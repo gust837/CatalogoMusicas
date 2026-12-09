@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace CatalogoMusicas.Models;
@@ -28,4 +28,6 @@ public partial class Musica
     public virtual ICollection<MusicaArtista> MusicaArtista { get; set; } = new List<MusicaArtista>();
 
     public virtual ICollection<Genero> Generos { get; set; } = new List<Genero>();
+
+    public virtual ICollection<UsuarioFavorito> UsuarioFavoritos { get; set; } = new List<UsuarioFavorito>();
 }

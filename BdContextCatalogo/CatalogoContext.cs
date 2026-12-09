@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using CatalogoMusicas.Models;
 using Microsoft.EntityFrameworkCore;
@@ -27,6 +27,8 @@ public partial class CatalogoContext : DbContext
     public virtual DbSet<MusicaArtista> MusicaArtistas { get; set; }
 
     public virtual DbSet<Usuario> Usuarios { get; set; }
+
+    public virtual DbSet<UsuarioFavorito> UsuarioFavoritos { get; set; }
 
     public virtual DbSet<VwMusicasSemGenero> VwMusicasSemGeneros { get; set; }
 
@@ -217,10 +219,38 @@ public partial class CatalogoContext : DbContext
                 .IsUnicode(false)
                 .HasDefaultValue("USER", "DF_usuarios_perfil")
                 .HasColumnName("perfil");
+            entity.Property(e => e.FotoUrl)
+                .HasMaxLength(500)
+                .HasColumnName("foto_url");
             entity.Property(e => e.SenhaHash)
                 .HasMaxLength(255)
                 .IsUnicode(false)
                 .HasColumnName("senha_hash");
+        });
+
+        modelBuilder.Entity<UsuarioFavorito>(entity =>
+        {
+            entity.HasKey(e => new { e.UsuarioId, e.MusicaId })
+                .HasName("PK_usuario_favoritos");
+
+            entity.ToTable("usuario_favoritos");
+
+            entity.Property(e => e.UsuarioId).HasColumnName("usuario_id");
+            entity.Property(e => e.MusicaId).HasColumnName("musica_id");
+            entity.Property(e => e.CriadoEm)
+                .HasPrecision(0)
+                .HasDefaultValueSql("(sysdatetime())", "DF_uf_criado")
+                .HasColumnName("criado_em");
+
+            entity.HasOne(d => d.Usuario).WithMany(p => p.UsuarioFavoritos)
+                .HasForeignKey(d => d.UsuarioId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_uf_usuarios");
+
+            entity.HasOne(d => d.Musica).WithMany(p => p.UsuarioFavoritos)
+                .HasForeignKey(d => d.MusicaId)
+                .OnDelete(DeleteBehavior.Cascade)
+                .HasConstraintName("FK_uf_musicas");
         });
 
         modelBuilder.Entity<VwMusicasSemGenero>(entity =>

@@ -117,14 +117,20 @@ namespace CatalogoMusicas.Services
                 capaUrl = imagesEl[0].GetProperty("url").GetString();
             }
 
-            var artistas = new List<(string SpotifyId, string Nome)>();
+            var artistasBase = new List<(string SpotifyId, string Nome)>();
             foreach (var artEl in root.GetProperty("artists").EnumerateArray())
             {
-                artistas.Add((
+                artistasBase.Add((
                     artEl.GetProperty("id").GetString()!,
                     artEl.GetProperty("name").GetString()!
                 ));
             }
+
+            var imagensPorArtista = await ObterImagensArtistasAsync(artistasBase.Select(a => a.SpotifyId));
+
+            var artistas = artistasBase
+                .Select(a => (a.SpotifyId, a.Nome, imagensPorArtista.GetValueOrDefault(a.SpotifyId)))
+                .ToList();
 
             return new SpotifyTrackInfo(
                 SpotifyId: root.GetProperty("id").GetString()!,
@@ -137,6 +143,62 @@ namespace CatalogoMusicas.Services
                 AlbumCapaUrl: capaUrl,
                 Artistas: artistas
             );
+        }
+
+        public async Task<Dictionary<string, string?>> ObterImagensArtistasAsync(IEnumerable<string> spotifyIds)
+        {
+            var resultado = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var idsUnicos = spotifyIds
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            if (idsUnicos.Count == 0)
+                return resultado;
+
+            try
+            {
+                var token = await ObterTokenAsync();
+
+                foreach (var lote in idsUnicos.Chunk(50))
+                {
+                    var idsParam = string.Join(",", lote.Select(Uri.EscapeDataString));
+                    var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.spotify.com/v1/artists?ids={idsParam}");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+                    var resp = await _http.SendAsync(req);
+                    if (!resp.IsSuccessStatusCode)
+                        continue;
+
+                    using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                    if (!json.RootElement.TryGetProperty("artists", out var artistsEl))
+                        continue;
+
+                    foreach (var artEl in artistsEl.EnumerateArray())
+                    {
+                        if (artEl.ValueKind != JsonValueKind.Object)
+                            continue;
+
+                        var id = artEl.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                        if (string.IsNullOrWhiteSpace(id))
+                            continue;
+
+                        string? imgUrl = null;
+                        if (artEl.TryGetProperty("images", out var imgsEl) && imgsEl.GetArrayLength() > 0)
+                        {
+                            imgUrl = imgsEl[0].GetProperty("url").GetString();
+                        }
+
+                        resultado[id] = imgUrl;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignora falhas de rede/Spotify para não bloquear importação ou startup
+            }
+
+            return resultado;
         }
 
         private static DateOnly? ConverterDataSpotify(string? releaseDate, string? precision)
@@ -167,7 +229,7 @@ namespace CatalogoMusicas.Services
         DateOnly? AlbumDataLancamento,
         string? AlbumDataPrecisao,
         string? AlbumCapaUrl,
-        List<(string SpotifyId, string Nome)> Artistas
+        List<(string SpotifyId, string Nome, string? ImagemUrl)> Artistas
     );
 
     public record SpotifyBuscaItemDTO(

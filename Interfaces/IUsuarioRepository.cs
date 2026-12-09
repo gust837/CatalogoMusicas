@@ -1,4 +1,4 @@
-﻿using CatalogoMusicas.Models;
+using CatalogoMusicas.Models;
 
 namespace CatalogoMusicas.Interfaces
 {
@@ -17,5 +17,7 @@ namespace CatalogoMusicas.Interfaces
         Task<List<Usuario>> Listar();
 
         Task<Usuario?> BuscarPorEmailESenha(string email, string senha);
+
+        Task AtualizarFoto(int id, string? fotoUrl);
     }
 }
