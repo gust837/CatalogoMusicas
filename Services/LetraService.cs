@@ -106,63 +106,76 @@ namespace CatalogoMusicas.Services
                     urlGet += $"&album_name={Uri.EscapeDataString(album)}&duration={duracaoSegundos}";
                 }
 
-                var resultadoGet = await TentarGetLrclibAsync(urlGet);
+                var resultadoGet = await TentarGetLrclibAsync(urlGet, duracaoSegundos);
                 if (resultadoGet.LrcSincronizado != null)
                     return resultadoGet;
 
                 var urlGetSimples = $"https://lrclib.net/api/get?track_name={Uri.EscapeDataString(titulo)}&artist_name={Uri.EscapeDataString(artista)}";
-                var resultadoGetSimples = await TentarGetLrclibAsync(urlGetSimples);
+                var resultadoGetSimples = await TentarGetLrclibAsync(urlGetSimples, duracaoSegundos);
                 if (resultadoGetSimples.LrcSincronizado != null)
                     return resultadoGetSimples;
 
-                var urlSearch = $"https://lrclib.net/api/search?track_name={Uri.EscapeDataString(titulo)}&artist_name={Uri.EscapeDataString(artista)}";
-                var req = new HttpRequestMessage(HttpMethod.Get, urlSearch);
-                req.Headers.UserAgent.ParseAdd("CatalogoMusicasSenai/1.0");
+                var fallbackPlain = resultadoGet.LetraPura ?? resultadoGetSimples.LetraPura;
 
-                var resp = await _http.SendAsync(req);
-                if (!resp.IsSuccessStatusCode)
-                    return (null, null);
+                // Tenta busca estruturada e, se não achar sincronizada, busca livre (?q=) — ajuda muito em músicas brasileiras
+                string[] urlsBusca =
+                [
+                    $"https://lrclib.net/api/search?track_name={Uri.EscapeDataString(titulo)}&artist_name={Uri.EscapeDataString(artista)}",
+                    $"https://lrclib.net/api/search?q={Uri.EscapeDataString($"{titulo} {artista}")}"
+                ];
 
-                using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                var array = json.RootElement;
-
-                if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() == 0)
-                    return (null, null);
-
-                string? melhorPlain = null;
+                string? melhorPlain = fallbackPlain;
                 string? melhorSynced = null;
                 double menorDiferenca = double.MaxValue;
 
-                foreach (var item in array.EnumerateArray())
+                foreach (var urlSearch in urlsBusca)
                 {
-                    string? plain = item.TryGetProperty("plainLyrics", out var p) ? p.GetString() : null;
-                    string? synced = item.TryGetProperty("syncedLyrics", out var s) ? s.GetString() : null;
+                    var req = new HttpRequestMessage(HttpMethod.Get, urlSearch);
+                    req.Headers.UserAgent.ParseAdd("CatalogoMusicasSenai/1.0");
 
-                    if (string.IsNullOrWhiteSpace(synced))
+                    var resp = await _http.SendAsync(req);
+                    if (!resp.IsSuccessStatusCode)
                         continue;
 
-                    double duracaoItem = item.TryGetProperty("duration", out var d) && d.ValueKind == JsonValueKind.Number
-                        ? d.GetDouble()
-                        : 0;
+                    using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                    var array = json.RootElement;
 
-                    double diferenca = duracaoSegundos > 0 && duracaoItem > 0
-                        ? Math.Abs(duracaoItem - duracaoSegundos)
-                        : 0;
+                    if (array.ValueKind != JsonValueKind.Array || array.GetArrayLength() == 0)
+                        continue;
 
-                    if (diferenca < menorDiferenca)
+                    foreach (var item in array.EnumerateArray())
                     {
-                        menorDiferenca = diferenca;
-                        melhorPlain = plain;
-                        melhorSynced = synced;
+                        string? plain = item.TryGetProperty("plainLyrics", out var p) ? p.GetString() : null;
+                        string? synced = item.TryGetProperty("syncedLyrics", out var s) ? s.GetString() : null;
+
+                        if (melhorPlain == null && !string.IsNullOrWhiteSpace(plain))
+                            melhorPlain = plain;
+
+                        if (string.IsNullOrWhiteSpace(synced))
+                            continue;
+
+                        double duracaoItem = item.TryGetProperty("duration", out var d) && d.ValueKind == JsonValueKind.Number
+                            ? d.GetDouble()
+                            : 0;
+
+                        double diferenca = duracaoSegundos > 0 && duracaoItem > 0
+                            ? Math.Abs(duracaoItem - duracaoSegundos)
+                            : 0;
+
+                        if (diferenca < menorDiferenca)
+                        {
+                            menorDiferenca = diferenca;
+                            melhorPlain = plain ?? melhorPlain;
+                            melhorSynced = synced;
+                        }
                     }
+
+                    // Se já achou uma sincronizada com diferença <= 3s, não precisa da 2ª busca
+                    if (melhorSynced != null && menorDiferenca <= 3)
+                        break;
                 }
 
-                if (melhorSynced != null)
-                    return (melhorPlain, melhorSynced);
-
-                var primeiro = array[0];
-                string? primeiraLetra = primeiro.TryGetProperty("plainLyrics", out var pl) ? pl.GetString() : null;
-                return (primeiraLetra, null);
+                return (melhorPlain, melhorSynced);
             }
             catch
             {
@@ -201,7 +214,8 @@ namespace CatalogoMusicas.Services
                 string[] buscas =
                 [
                     $"\"Provided to YouTube\" {artista} {titulo}",
-                    $"{artista} {titulo} official audio"
+                    $"{artista} {titulo} official audio",
+                    $"{artista} {titulo} áudio oficial"
                 ];
 
                 string? melhorVideoId = null;
@@ -268,14 +282,16 @@ namespace CatalogoMusicas.Services
 
             try
             {
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key={apiKey}";
-
-                var prompt = $"Analise a letra da música '{titulo}' do artista '{artista}' abaixo.\n" +
-                             "Regra 1: Se 100% da letra já estiver em português (sem nenhum verso em inglês ou outro idioma), responda única e exclusivamente a palavra: JA_EM_PORTUGUES\n" +
-                             "Regra 2: Se a letra estiver em outro idioma, ou se for mista (misturar português com inglês ou outro idioma), devolva a letra completa em português do Brasil: mantenha iguais os versos que já estão em português e traduza apenas os versos estrangeiros mantendo o sentido poético/musical e as gírias.\n" +
-                             "Regra 3: Mantenha EXATAMENTE a mesma quantidade de linhas e quebras de linha da entrada (uma linha traduzida para cada linha original, sem adicionar nem remover linhas em branco; preserve linhas que contenham apenas ♪).\n" +
-                             "Regra 4: Retorne apenas a letra traduzida pura, sem introduções, sem títulos, sem numeração e sem explicações.\n\n" +
-                             letraOriginal;
+                var prompt =
+                    $"Você é um tradutor editorial de letras musicais para português do Brasil (estilo Vagalume/Genius).\n" +
+                    $"Música: '{titulo}' — Artista: '{artista}'.\n\n" +
+                    "Instruções:\n" +
+                    "1. Se 100% da letra já estiver em português, responda única e exclusivamente: JA_EM_PORTUGUES\n" +
+                    "2. Leia a letra inteira antes de traduzir para entender o tema, o peso emocional, metáforas, gírias e expressões idiomáticas.\n" +
+                    "3. Traduza de forma natural e expressiva em português do Brasil, respeitando o estilo do artista — evite traduções ao pé da letra. Quando uma frase se dividir em duas linhas, mantenha o sentido fluido entre elas.\n" +
+                    "4. Mantenha EXATAMENTE a mesma quantidade de linhas e quebras de linha da entrada (1 linha traduzida para cada linha original; preserve linhas com ♪).\n" +
+                    "5. Retorne apenas a letra traduzida pura, sem títulos, numeração, aspas ou explicações.\n\n" +
+                    letraOriginal;
 
                 var corpo = new
                 {
@@ -288,28 +304,60 @@ namespace CatalogoMusicas.Services
                                 new { text = prompt }
                             }
                         }
+                    },
+                    safetySettings = new[]
+                    {
+                        new { category = "HARM_CATEGORY_HARASSMENT", threshold = "BLOCK_NONE" },
+                        new { category = "HARM_CATEGORY_HATE_SPEECH", threshold = "BLOCK_NONE" },
+                        new { category = "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold = "BLOCK_NONE" },
+                        new { category = "HARM_CATEGORY_DANGEROUS_CONTENT", threshold = "BLOCK_NONE" }
+                    },
+                    generationConfig = new
+                    {
+                        temperature = 0.4,
+                        thinkingConfig = new
+                        {
+                            thinkingBudget = 0
+                        }
                     }
                 };
 
                 var jsonEnvio = JsonSerializer.Serialize(corpo);
-                var conteudo = new StringContent(jsonEnvio, Encoding.UTF8, "application/json");
 
-                var resp = await _http.PostAsync(url, conteudo);
-                if (!resp.IsSuccessStatusCode)
-                    return null;
+                // Fallback automático: se o modelo principal oscilar (503/429), tenta o próximo
+                string[] modelos = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"];
 
-                using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                string? respostaTexto = json.RootElement
-                    .GetProperty("candidates")[0]
-                    .GetProperty("content")
-                    .GetProperty("parts")[0]
-                    .GetProperty("text")
-                    .GetString()?.Trim();
+                foreach (var modelo in modelos)
+                {
+                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent?key={apiKey}";
+                    using var conteudo = new StringContent(jsonEnvio, Encoding.UTF8, "application/json");
 
-                if (string.IsNullOrWhiteSpace(respostaTexto) || respostaTexto.Contains("JA_EM_PORTUGUES", StringComparison.OrdinalIgnoreCase))
-                    return null;
+                    var resp = await _http.PostAsync(url, conteudo);
+                    if (!resp.IsSuccessStatusCode)
+                        continue;
 
-                return respostaTexto;
+                    using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                    if (!json.RootElement.TryGetProperty("candidates", out var candidates) ||
+                        candidates.GetArrayLength() == 0 ||
+                        !candidates[0].TryGetProperty("content", out var contentEl) ||
+                        !contentEl.TryGetProperty("parts", out var partsEl) ||
+                        partsEl.GetArrayLength() == 0 ||
+                        !partsEl[0].TryGetProperty("text", out var textEl))
+                    {
+                        continue;
+                    }
+
+                    string? respostaTexto = textEl.GetString()?.Trim();
+                    if (string.IsNullOrWhiteSpace(respostaTexto))
+                        continue;
+
+                    if (respostaTexto.Contains("JA_EM_PORTUGUES", StringComparison.OrdinalIgnoreCase))
+                        return null;
+
+                    return respostaTexto;
+                }
+
+                return null;
             }
             catch
             {
