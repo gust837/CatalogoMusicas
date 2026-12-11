@@ -113,6 +113,28 @@ namespace CatalogoMusicas.Repositories
                     .SetProperty(m => m.AtualizadoEm, agora));
         }
 
+        public async Task Reativar(int id, string? descricao, List<Genero> generos)
+        {
+            var musicaExistente = await _context.Musicas
+                .Include(m => m.Generos)
+                .FirstOrDefaultAsync(m => m.Id == id);
+
+            if (musicaExistente == null)
+                return;
+
+            musicaExistente.Ativo = true;
+            musicaExistente.Descricao = descricao;
+            musicaExistente.AtualizadoEm = DateTime.Now;
+
+            musicaExistente.Generos.Clear();
+            foreach (var genero in generos)
+            {
+                musicaExistente.Generos.Add(genero);
+            }
+
+            await _context.SaveChangesAsync();
+        }
+
         public async Task<(List<Musica> musicas, int total)> ListarPaginado(
             int pagina = 1,
             int tamanhoPagina = 10,

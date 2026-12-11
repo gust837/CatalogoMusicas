@@ -12,6 +12,8 @@ namespace CatalogoMusicas.Interfaces
 
         Task<int> DeletarLogicoEmLote(IEnumerable<int> ids);
 
+        Task Reativar(int id, string? descricao, List<Genero> generos);
+
         Task<Musica?> BuscarPorId(int id);
 
         Task<Musica?> BuscarPorSpotifyId(string spotifyId);

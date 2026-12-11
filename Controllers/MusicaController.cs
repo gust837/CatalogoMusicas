@@ -72,13 +72,21 @@ namespace CatalogoMusicas.Controllers
         [Authorize(Roles = "ADMIN")]
         public async Task<IActionResult> ImportarDoSpotify([FromBody] MusicaImportacaoSpotify dto)
         {
-            var jaExiste = await _musicaRepository.BuscarPorSpotifyId(dto.SpotifyTrackId);
-            if (jaExiste != null)
-                return Conflict(new { mensagem = "Esta música do Spotify já está cadastrada no catálogo." });
-
             var generos = await _generoRepository.BuscarPorIds(dto.IdGeneros);
             if (generos.Count == 0)
                 return BadRequest(new { mensagem = "Selecione pelo menos um gênero válido." });
+
+            var jaExiste = await _musicaRepository.BuscarPorSpotifyId(dto.SpotifyTrackId);
+            if (jaExiste != null)
+            {
+                if (jaExiste.Ativo)
+                    return Conflict(new { mensagem = "Esta música do Spotify já está cadastrada no catálogo." });
+
+                // Música tinha sido excluída logicamente: reativa com a nova descrição e gêneros
+                await _musicaRepository.Reativar(jaExiste.Id, dto.Descricao, generos);
+                var musicaReativada = await _musicaRepository.BuscarPorId(jaExiste.Id);
+                return CreatedAtAction(nameof(BuscarPorId), new { id = jaExiste.Id }, MusicaRespostaDTO.Converter(musicaReativada!));
+            }
 
             var trackSpotify = await _spotifyService.ObterFaixaPorIdAsync(dto.SpotifyTrackId);
             if (trackSpotify == null)
