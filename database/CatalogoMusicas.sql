@@ -107,15 +107,19 @@ GO
    MÚSICAS
    --------------------------------------------------------------------- */
 CREATE TABLE dbo.musicas (
-    id             INT IDENTITY(1,1) CONSTRAINT PK_musicas PRIMARY KEY,         -- RN10
-    spotify_id     VARCHAR(22)    NULL,             -- necessário para tocar via embed
-    titulo         NVARCHAR(250)  NOT NULL,
-    descricao      NVARCHAR(1000) NULL,             -- preenchida pelo admin (Spotify não tem)
-    album_id       INT            NULL CONSTRAINT FK_musicas_albuns REFERENCES dbo.albuns(id),
-    duracao_ms     INT            NOT NULL,         -- milissegundos, como a API retorna
-    ativo          BIT            NOT NULL CONSTRAINT DF_musicas_ativo DEFAULT 1, -- exclusão lógica (RF10)
-    criado_em      DATETIME2(0)   NOT NULL CONSTRAINT DF_musicas_criado DEFAULT SYSDATETIME(),
-    atualizado_em  DATETIME2(0)   NULL,
+    id                  INT IDENTITY(1,1) CONSTRAINT PK_musicas PRIMARY KEY,         -- RN10
+    spotify_id          VARCHAR(22)    NULL,             -- necessário para tocar via embed
+    titulo              NVARCHAR(250)  NOT NULL,
+    descricao           NVARCHAR(1000) NULL,             -- preenchida pelo admin (Spotify não tem)
+    album_id            INT            NULL CONSTRAINT FK_musicas_albuns REFERENCES dbo.albuns(id),
+    duracao_ms          INT            NOT NULL,         -- milissegundos, como a API retorna
+    youtube_video_id    VARCHAR(20)    NULL,             -- cache persistido da YouTube Data API v3
+    letra_original      NVARCHAR(MAX)  NULL,             -- cache persistido da LRCLIB
+    lrc_sincronizado    NVARCHAR(MAX)  NULL,             -- cache persistido do LRC sincronizado
+    traducao_portugues  NVARCHAR(MAX)  NULL,             -- cache persistido da tradução (Gemini)
+    ativo               BIT            NOT NULL CONSTRAINT DF_musicas_ativo DEFAULT 1, -- exclusão lógica (RF10)
+    criado_em           DATETIME2(0)   NOT NULL CONSTRAINT DF_musicas_criado DEFAULT SYSDATETIME(),
+    atualizado_em       DATETIME2(0)   NULL,
     CONSTRAINT CK_musicas_duracao CHECK (duracao_ms > 0)                          -- RN07
 );
 GO

@@ -141,6 +141,16 @@ public partial class CatalogoContext : DbContext
                 .HasMaxLength(1000)
                 .HasColumnName("descricao");
             entity.Property(e => e.DuracaoMs).HasColumnName("duracao_ms");
+            entity.Property(e => e.YoutubeVideoId)
+                .HasMaxLength(20)
+                .IsUnicode(false)
+                .HasColumnName("youtube_video_id");
+            entity.Property(e => e.LetraOriginal)
+                .HasColumnName("letra_original");
+            entity.Property(e => e.LrcSincronizado)
+                .HasColumnName("lrc_sincronizado");
+            entity.Property(e => e.TraducaoPortugues)
+                .HasColumnName("traducao_portugues");
             entity.Property(e => e.SpotifyId)
                 .HasMaxLength(22)
                 .IsUnicode(false)

@@ -1,0 +1,14 @@
+bin/
+obj/
+.vs/
+.vscode/
+.git/
+.gitignore
+appsettings.Development.json
+appsettings.Local.json
+.env
+.env.*
+wwwroot/uploads/
+database/
+*.docx
+*.md

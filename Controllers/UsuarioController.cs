@@ -61,23 +61,31 @@ namespace CatalogoMusicas.Controllers
             ("Sertanejo", "Bruno & Marrone", "5JXhkyafynxDmSTDO7keru"),
         ];
 
+        private static readonly HashSet<string> DominiosAvatarPermitidos = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "i.scdn.co"
+        };
+
         private static List<AvatarCategoriaDTO>? _cacheAvataresArtistas;
 
         private readonly IUsuarioRepository _usuarioRepository;
         private readonly IWebHostEnvironment _env;
         private readonly SpotifyService _spotifyService;
         private readonly CatalogoContext _context;
+        private readonly IStorageService _storageService;
 
         public UsuarioController(
             IUsuarioRepository usuarioRepository,
             IWebHostEnvironment env,
             SpotifyService spotifyService,
-            CatalogoContext context)
+            CatalogoContext context,
+            IStorageService storageService)
         {
             _usuarioRepository = usuarioRepository;
             _env = env;
             _spotifyService = spotifyService;
             _context = context;
+            _storageService = storageService;
         }
 
         private bool TentarObterUsuarioId(out int usuarioId)
@@ -93,23 +101,44 @@ namespace CatalogoMusicas.Controllers
                 : _env.WebRootPath;
         }
 
-        private void RemoverUploadAnteriorSeExistir(string? fotoUrlAtual)
+        private static bool UrlAvatarConfiavel(string url)
         {
-            if (string.IsNullOrWhiteSpace(fotoUrlAtual) ||
-                !fotoUrlAtual.StartsWith("/uploads/perfis/", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(url) || url.Contains(".."))
+                return false;
+
+            if (url.StartsWith("/avatares/", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                uri.Scheme == Uri.UriSchemeHttps &&
+                DominiosAvatarPermitidos.Contains(uri.Host))
             {
-                return;
+                return true;
             }
 
-            var nomeArquivo = Path.GetFileName(fotoUrlAtual);
-            if (string.IsNullOrWhiteSpace(nomeArquivo))
-                return;
+            return false;
+        }
 
-            var caminhoFisico = Path.Combine(ObterWebRootPath(), "uploads", "perfis", nomeArquivo);
-            if (System.IO.File.Exists(caminhoFisico))
+        private static async Task<bool> AssinaturaImagemValidaAsync(IFormFile arquivo, string extensao)
+        {
+            var header = new byte[12];
+            await using var stream = arquivo.OpenReadStream();
+            int lidos = await stream.ReadAsync(header.AsMemory(0, header.Length));
+            if (lidos < 4)
+                return false;
+
+            var ext = extensao.ToLowerInvariant();
+            return ext switch
             {
-                try { System.IO.File.Delete(caminhoFisico); } catch { /* ignora erro de IO */ }
-            }
+                ".jpg" or ".jpeg" => header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
+                ".png" => lidos >= 8 &&
+                          header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47 &&
+                          header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A,
+                ".webp" => lidos >= 12 &&
+                           header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46 &&
+                           header[8] == 0x57 && header[9] == 0x45 && header[10] == 0x42 && header[11] == 0x50,
+                _ => false
+            };
         }
 
         [HttpGet]
@@ -244,19 +273,14 @@ namespace CatalogoMusicas.Controllers
                 return Unauthorized();
 
             var url = dto.FotoUrl.Trim();
-            bool urlValida = !url.Contains("..") &&
-                (url.StartsWith("/avatares/", StringComparison.OrdinalIgnoreCase) ||
-                 url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                 url.StartsWith("http://", StringComparison.OrdinalIgnoreCase));
-
-            if (!urlValida)
-                return BadRequest(new { mensagem = "URL de avatar inválida." });
+            if (!UrlAvatarConfiavel(url))
+                return BadRequest(new { mensagem = "URL de avatar inválida ou de domínio não permitido." });
 
             var usuarioExistente = await _usuarioRepository.BuscarPorId(usuarioLogadoId);
             if (usuarioExistente == null)
                 return NotFound(new { mensagem = "Usuário não encontrado." });
 
-            RemoverUploadAnteriorSeExistir(usuarioExistente.FotoUrl);
+            await _storageService.RemoverFotoPerfilAsync(usuarioExistente.FotoUrl);
             await _usuarioRepository.AtualizarFoto(usuarioLogadoId, url);
 
             return Ok(new { fotoUrl = url });
@@ -281,24 +305,16 @@ namespace CatalogoMusicas.Controllers
             if (string.IsNullOrWhiteSpace(extensao) || !ExtensoesUploadPermitidas.Contains(extensao))
                 return BadRequest(new { mensagem = "Formato não suportado. Use JPG, PNG ou WEBP." });
 
+            if (!await AssinaturaImagemValidaAsync(arquivo, extensao))
+                return BadRequest(new { mensagem = "O conteúdo do arquivo não corresponde a uma imagem JPG, PNG ou WEBP válida." });
+
             var usuarioExistente = await _usuarioRepository.BuscarPorId(usuarioLogadoId);
             if (usuarioExistente == null)
                 return NotFound(new { mensagem = "Usuário não encontrado." });
 
-            var pastaUploads = Path.Combine(ObterWebRootPath(), "uploads", "perfis");
-            Directory.CreateDirectory(pastaUploads);
+            var novaUrl = await _storageService.UploadFotoPerfilAsync(usuarioLogadoId, arquivo, extensao);
+            await _storageService.RemoverFotoPerfilAsync(usuarioExistente.FotoUrl);
 
-            var nomeArquivo = $"usuario_{usuarioLogadoId}_{Guid.NewGuid():N}{extensao.ToLowerInvariant()}";
-            var caminhoDestino = Path.Combine(pastaUploads, nomeArquivo);
-
-            await using (var stream = new FileStream(caminhoDestino, FileMode.Create))
-            {
-                await arquivo.CopyToAsync(stream);
-            }
-
-            RemoverUploadAnteriorSeExistir(usuarioExistente.FotoUrl);
-
-            var novaUrl = $"/uploads/perfis/{nomeArquivo}";
             await _usuarioRepository.AtualizarFoto(usuarioLogadoId, novaUrl);
 
             return Ok(new { fotoUrl = novaUrl });
@@ -314,7 +330,7 @@ namespace CatalogoMusicas.Controllers
             if (usuarioExistente == null)
                 return NotFound(new { mensagem = "Usuário não encontrado." });
 
-            RemoverUploadAnteriorSeExistir(usuarioExistente.FotoUrl);
+            await _storageService.RemoverFotoPerfilAsync(usuarioExistente.FotoUrl);
             await _usuarioRepository.AtualizarFoto(usuarioLogadoId, null);
 
             return NoContent();
@@ -350,6 +366,9 @@ namespace CatalogoMusicas.Controllers
         [Authorize(Roles = "ADMIN")]
         public async Task<IActionResult> Atualizar(int id, [FromBody] UsuarioDTO dto)
         {
+            if (TentarObterUsuarioId(out int usuarioLogadoId) && id == usuarioLogadoId && !dto.Ativo)
+                return BadRequest(new { mensagem = "Você não pode desativar sua própria conta." });
+
             var usuarioExistente = await _usuarioRepository.BuscarPorId(id);
             if (usuarioExistente == null)
                 return NotFound(new { mensagem = "Usuário não encontrado." });
@@ -404,6 +423,9 @@ namespace CatalogoMusicas.Controllers
         [Authorize(Roles = "ADMIN")]
         public async Task<IActionResult> Desativar(int id)
         {
+            if (TentarObterUsuarioId(out int usuarioLogadoId) && id == usuarioLogadoId)
+                return BadRequest(new { mensagem = "Você não pode desativar sua própria conta." });
+
             var usuarioExistente = await _usuarioRepository.BuscarPorId(id);
             if (usuarioExistente == null)
                 return NotFound(new { mensagem = "Usuário não encontrado." });

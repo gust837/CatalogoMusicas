@@ -4,6 +4,7 @@ using CatalogoMusicas.Models;
 using CatalogoMusicas.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace CatalogoMusicas.Controllers
 {
@@ -113,6 +114,7 @@ namespace CatalogoMusicas.Controllers
 
         [HttpGet("{id:int}/letra")]
         [AllowAnonymous]
+        [EnableRateLimiting("externo")]
         public async Task<IActionResult> ObterLetra(int id)
         {
             var musica = await _musicaRepository.BuscarPorId(id);
@@ -135,6 +137,7 @@ namespace CatalogoMusicas.Controllers
 
         [HttpGet("{id:int}/traducao")]
         [AllowAnonymous]
+        [EnableRateLimiting("externo")]
         public async Task<IActionResult> ObterTraducao(int id)
         {
             var musica = await _musicaRepository.BuscarPorId(id);

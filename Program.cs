@@ -1,35 +1,46 @@
 using System.Text;
+using System.Threading.RateLimiting;
 using CatalogoMusicas.BdContextCatalogo;
 using CatalogoMusicas.Interfaces;
 using CatalogoMusicas.Repositories;
 using CatalogoMusicas.Services;
 using CatalogoMusicas.Utils;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("Configure ConnectionStrings:DefaultConnection (via appsettings.Development.json, User Secrets ou variáveis de ambiente).");
+
 builder.Services.AddDbContext<CatalogoContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")
-        ?? throw new InvalidOperationException("Configure a DefaultConnection no appsettings.json")));
+    options.UseSqlServer(connectionString));
 
 builder.Services.AddScoped<IGeneroRepository, GeneroRepository>();
 builder.Services.AddScoped<IUsuarioRepository, UsuarioRepository>();
 builder.Services.AddScoped<IMusicaRepository, MusicaRepository>();
 builder.Services.AddScoped<IFavoritoRepository, FavoritoRepository>();
+builder.Services.AddScoped<IStorageService, LocalStorageService>();
 
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection(JwtSettings.SectionName));
 
-builder.Services.AddHttpClient();
-builder.Services.AddSingleton(sp => new SpotifyService(
-    sp.GetRequiredService<IHttpClientFactory>().CreateClient(),
-    sp.GetRequiredService<IConfiguration>()));
-builder.Services.AddScoped<LetraService>();
+builder.Services.AddMemoryCache(options =>
+{
+    options.SizeLimit = 500;
+});
 
-var jwtSettings = builder.Configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>()
-    ?? throw new InvalidOperationException("Configuração Jwt não encontrada.");
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<SpotifyService>();
+builder.Services.AddScoped<LetraService>();
+builder.Services.AddHostedService<SincronizarFotosArtistasWorker>();
+
+var jwtSettings = builder.Configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>();
+if (jwtSettings == null || string.IsNullOrWhiteSpace(jwtSettings.Key) || jwtSettings.Key.Length < 32)
+    throw new InvalidOperationException("Configure Jwt:Key com pelo menos 32 caracteres.");
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -48,12 +59,40 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization();
 
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("externo", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "anon",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 15,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+});
+
+var origensPermitidas = builder.Configuration.GetSection("Cors:OrigensPermitidas").Get<string[]>()
+    ?? ["http://localhost:5173"];
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("PermitirFrontEnd", policy =>
-        policy.AllowAnyOrigin()
-              .AllowAnyHeader()
-              .AllowAnyMethod());
+    {
+        if (origensPermitidas.Length > 0)
+        {
+            policy.WithOrigins(origensPermitidas)
+                  .AllowAnyHeader()
+                  .AllowAnyMethod();
+        }
+        else if (builder.Environment.IsDevelopment())
+        {
+            policy.AllowAnyOrigin()
+                  .AllowAnyHeader()
+                  .AllowAnyMethod();
+        }
+    });
 });
 
 builder.Services.AddControllers();
@@ -86,8 +125,9 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
-using (var scope = app.Services.CreateScope())
+if (app.Environment.IsDevelopment())
 {
+    using var scope = app.Services.CreateScope();
     var context = scope.ServiceProvider.GetRequiredService<CatalogoContext>();
 
     if (!context.Usuarios.Any())
@@ -104,41 +144,6 @@ using (var scope = app.Services.CreateScope())
         context.SaveChanges();
     }
 
-    // Preenche automaticamente fotos reais dos artistas do Spotify que ainda estão sem imagem
-    var artistasSemFoto = context.Artistas
-        .Where(a => a.SpotifyId != null && (a.ImagemUrl == null || a.ImagemUrl == ""))
-        .ToList();
-
-    if (artistasSemFoto.Count > 0)
-    {
-        try
-        {
-            var spotify = scope.ServiceProvider.GetRequiredService<SpotifyService>();
-            var imagens = await spotify.ObterImagensArtistasAsync(artistasSemFoto.Select(a => a.SpotifyId!));
-            bool houveAlteracao = false;
-
-            foreach (var artista in artistasSemFoto)
-            {
-                if (imagens.TryGetValue(artista.SpotifyId!, out var imgUrl) && !string.IsNullOrWhiteSpace(imgUrl))
-                {
-                    artista.ImagemUrl = imgUrl;
-                    artista.AtualizadoEm = DateTime.Now;
-                    houveAlteracao = true;
-                }
-            }
-
-            if (houveAlteracao)
-                context.SaveChanges();
-        }
-        catch
-        {
-            // Ignora caso Spotify não esteja configurado ou offline
-        }
-    }
-}
-
-if (app.Environment.IsDevelopment())
-{
     app.UseSwagger();
     app.UseSwaggerUI(options =>
     {
@@ -148,15 +153,29 @@ if (app.Environment.IsDevelopment())
     app.MapGet("/swagger", () => Results.Redirect("/"));
 }
 
-app.UseHttpsRedirection();
+var forwardedOptions = new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+};
+forwardedOptions.KnownIPNetworks.Clear();
+forwardedOptions.KnownProxies.Clear();
+app.UseForwardedHeaders(forwardedOptions);
+
+if (app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
 
 app.UseCors("PermitirFrontEnd");
+
+app.UseRateLimiter();
 
 app.UseStaticFiles();
 
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
 app.MapControllers();
 
 app.Run();

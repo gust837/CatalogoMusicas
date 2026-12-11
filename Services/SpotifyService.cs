@@ -6,15 +6,16 @@ namespace CatalogoMusicas.Services
 {
     public class SpotifyService
     {
-        private readonly HttpClient _http;
+        private readonly IHttpClientFactory _httpFactory;
         private readonly IConfiguration _config;
+        private readonly SemaphoreSlim _tokenLock = new(1, 1);
 
         private string? _token;
         private DateTime _tokenExpiraEm;
 
-        public SpotifyService(HttpClient http, IConfiguration config)
+        public SpotifyService(IHttpClientFactory httpFactory, IConfiguration config)
         {
-            _http = http;
+            _httpFactory = httpFactory;
             _config = config;
         }
 
@@ -23,27 +24,39 @@ namespace CatalogoMusicas.Services
             if (_token != null && DateTime.UtcNow < _tokenExpiraEm)
                 return _token;
 
-            var credenciais = Convert.ToBase64String(Encoding.UTF8.GetBytes(
-                $"{_config["Spotify:ClientId"]}:{_config["Spotify:ClientSecret"]}"));
-
-            var req = new HttpRequestMessage(HttpMethod.Post, "https://accounts.spotify.com/api/token")
+            await _tokenLock.WaitAsync();
+            try
             {
-                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                if (_token != null && DateTime.UtcNow < _tokenExpiraEm)
+                    return _token;
+
+                var credenciais = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                    $"{_config["Spotify:ClientId"]}:{_config["Spotify:ClientSecret"]}"));
+
+                var req = new HttpRequestMessage(HttpMethod.Post, "https://accounts.spotify.com/api/token")
                 {
-                    ["grant_type"] = "client_credentials"
-                })
-            };
-            req.Headers.Authorization = new AuthenticationHeaderValue("Basic", credenciais);
+                    Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                    {
+                        ["grant_type"] = "client_credentials"
+                    })
+                };
+                req.Headers.Authorization = new AuthenticationHeaderValue("Basic", credenciais);
 
-            var resp = await _http.SendAsync(req);
-            resp.EnsureSuccessStatusCode();
+                var http = _httpFactory.CreateClient();
+                var resp = await http.SendAsync(req);
+                resp.EnsureSuccessStatusCode();
 
-            using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-            _token = json.RootElement.GetProperty("access_token").GetString()!;
-            var expiraEmSegundos = json.RootElement.GetProperty("expires_in").GetInt32();
-            _tokenExpiraEm = DateTime.UtcNow.AddSeconds(expiraEmSegundos - 60);
+                using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                _token = json.RootElement.GetProperty("access_token").GetString()!;
+                var expiraEmSegundos = json.RootElement.GetProperty("expires_in").GetInt32();
+                _tokenExpiraEm = DateTime.UtcNow.AddSeconds(expiraEmSegundos - 60);
 
-            return _token;
+                return _token;
+            }
+            finally
+            {
+                _tokenLock.Release();
+            }
         }
 
         public async Task<List<SpotifyBuscaItemDTO>> BuscarFaixasAsync(string texto, int offset = 0)
@@ -55,7 +68,8 @@ namespace CatalogoMusicas.Services
             var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-            var resp = await _http.SendAsync(req);
+            var http = _httpFactory.CreateClient();
+            var resp = await http.SendAsync(req);
             resp.EnsureSuccessStatusCode();
 
             using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
@@ -99,7 +113,8 @@ namespace CatalogoMusicas.Services
             var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-            var resp = await _http.SendAsync(req);
+            var http = _httpFactory.CreateClient();
+            var resp = await http.SendAsync(req);
             if (!resp.IsSuccessStatusCode)
                 return null;
 
@@ -166,7 +181,8 @@ namespace CatalogoMusicas.Services
                     var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.spotify.com/v1/artists?ids={idsParam}");
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
-                    var resp = await _http.SendAsync(req);
+                    var http = _httpFactory.CreateClient();
+                    var resp = await http.SendAsync(req);
                     if (!resp.IsSuccessStatusCode)
                         continue;
 

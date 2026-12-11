@@ -1,24 +1,35 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CatalogoMusicas.BdContextCatalogo;
 using CatalogoMusicas.DTOs;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace CatalogoMusicas.Services
 {
     public class LetraService
     {
-        private static readonly ConcurrentDictionary<int, LetraRespostaDTO> _cache = new();
+        private static readonly MemoryCacheEntryOptions OpcoesCacheLetra = new MemoryCacheEntryOptions()
+            .SetSize(1)
+            .SetSlidingExpiration(TimeSpan.FromHours(6))
+            .SetAbsoluteExpiration(TimeSpan.FromHours(24));
 
         private readonly HttpClient _http;
         private readonly IConfiguration _config;
+        private readonly IMemoryCache _cache;
+        private readonly CatalogoContext _context;
 
-        public LetraService(HttpClient http, IConfiguration config)
+        public LetraService(HttpClient http, IConfiguration config, IMemoryCache cache, CatalogoContext context)
         {
             _http = http;
             _config = config;
+            _cache = cache;
+            _context = context;
         }
+
+        private static string ChaveCache(int musicaId) => $"letra_musica_{musicaId}";
 
         public async Task<LetraRespostaDTO> ObterLetraAsync(
             int musicaId,
@@ -27,19 +38,84 @@ namespace CatalogoMusicas.Services
             string? albumTitulo = null,
             int duracaoMs = 0)
         {
-            if (_cache.TryGetValue(musicaId, out var letraEmCache))
+            if (_cache.TryGetValue(ChaveCache(musicaId), out LetraRespostaDTO? letraEmCache) && letraEmCache != null)
                 return letraEmCache;
 
-            string tituloLimpo = LimparTituloSpotify(titulo);
-            int duracaoSegundos = duracaoMs > 0 ? (int)Math.Round(duracaoMs / 1000.0) : 0;
+            // 1. Consulta o banco antes de chamar APIs externas
+            var salvoNoBanco = await _context.Musicas
+                .AsNoTracking()
+                .Where(m => m.Id == musicaId)
+                .Select(m => new
+                {
+                    m.YoutubeVideoId,
+                    m.LetraOriginal,
+                    m.LrcSincronizado,
+                    m.TraducaoPortugues
+                })
+                .FirstOrDefaultAsync();
 
-            var tarefaLrclib = BuscarNaLrclibAsync(tituloLimpo, artista, albumTitulo, duracaoSegundos);
-            var tarefaYoutube = BuscarYoutubeVideoIdAsync(tituloLimpo, artista, duracaoSegundos);
+            string? letraOriginal = salvoNoBanco?.LetraOriginal;
+            string? lrcSincronizado = salvoNoBanco?.LrcSincronizado;
+            string? youtubeId = salvoNoBanco?.YoutubeVideoId;
+            string? traducaoPortugues = salvoNoBanco?.TraducaoPortugues;
 
-            await Task.WhenAll(tarefaLrclib, tarefaYoutube);
+            bool precisaBuscarLetra = string.IsNullOrWhiteSpace(letraOriginal) && string.IsNullOrWhiteSpace(lrcSincronizado);
+            bool precisaBuscarYoutube = string.IsNullOrWhiteSpace(youtubeId);
 
-            var (letraOriginal, lrcSincronizado) = await tarefaLrclib;
-            string? youtubeId = await tarefaYoutube;
+            if (precisaBuscarLetra || precisaBuscarYoutube)
+            {
+                string tituloLimpo = LimparTituloSpotify(titulo);
+                int duracaoSegundos = duracaoMs > 0 ? (int)Math.Round(duracaoMs / 1000.0) : 0;
+
+                Task<(string? LetraPura, string? LrcSincronizado)>? tarefaLrclib = precisaBuscarLetra
+                    ? BuscarNaLrclibAsync(tituloLimpo, artista, albumTitulo, duracaoSegundos)
+                    : null;
+
+                Task<string?>? tarefaYoutube = precisaBuscarYoutube
+                    ? BuscarYoutubeVideoIdAsync(tituloLimpo, artista, duracaoSegundos)
+                    : null;
+
+                if (tarefaLrclib != null && tarefaYoutube != null)
+                    await Task.WhenAll(tarefaLrclib, tarefaYoutube);
+
+                bool houveNovosDados = false;
+
+                if (tarefaLrclib != null)
+                {
+                    var (novaLetra, novoLrc) = await tarefaLrclib;
+                    if (!string.IsNullOrWhiteSpace(novaLetra))
+                    {
+                        letraOriginal = novaLetra;
+                        houveNovosDados = true;
+                    }
+                    if (!string.IsNullOrWhiteSpace(novoLrc))
+                    {
+                        lrcSincronizado = novoLrc;
+                        houveNovosDados = true;
+                    }
+                }
+
+                if (tarefaYoutube != null)
+                {
+                    var novoYoutubeId = await tarefaYoutube;
+                    if (!string.IsNullOrWhiteSpace(novoYoutubeId))
+                    {
+                        youtubeId = novoYoutubeId;
+                        houveNovosDados = true;
+                    }
+                }
+
+                // Persiste no banco para nunca mais repetir chamadas à YouTube API / LRCLIB para esta faixa
+                if (houveNovosDados)
+                {
+                    await _context.Musicas
+                        .Where(m => m.Id == musicaId)
+                        .ExecuteUpdateAsync(s => s
+                            .SetProperty(m => m.YoutubeVideoId, youtubeId)
+                            .SetProperty(m => m.LetraOriginal, letraOriginal)
+                            .SetProperty(m => m.LrcSincronizado, lrcSincronizado));
+                }
+            }
 
             var linhas = ConverterLrcParaLinhas(lrcSincronizado);
 
@@ -57,13 +133,13 @@ namespace CatalogoMusicas.Services
                 YoutubeVideoId = youtubeId,
                 TemSincronia = linhas.Count > 0,
                 LetraOriginal = textoBase,
-                TraducaoPortugues = null,
+                TraducaoPortugues = traducaoPortugues,
                 LinhasSincronizadas = linhas
             };
 
-            if (resultado.LetraOriginal != null || resultado.LinhasSincronizadas.Count > 0)
+            if (resultado.LetraOriginal != null || resultado.LinhasSincronizadas.Count > 0 || resultado.YoutubeVideoId != null)
             {
-                _cache.TryAdd(musicaId, resultado);
+                _cache.Set(ChaveCache(musicaId), resultado, OpcoesCacheLetra);
             }
 
             return resultado;
@@ -78,7 +154,7 @@ namespace CatalogoMusicas.Services
         {
             var dadosLetra = await ObterLetraAsync(musicaId, titulo, artista, albumTitulo, duracaoMs);
 
-            if (dadosLetra.TraducaoPortugues != null)
+            if (!string.IsNullOrWhiteSpace(dadosLetra.TraducaoPortugues))
                 return dadosLetra.TraducaoPortugues;
 
             string tituloLimpo = LimparTituloSpotify(titulo);
@@ -88,7 +164,16 @@ namespace CatalogoMusicas.Services
 
             string? traducao = await TraduzirComGeminiAsync(textoParaTraduzir, tituloLimpo, artista);
 
-            dadosLetra.TraducaoPortugues = traducao;
+            if (!string.IsNullOrWhiteSpace(traducao))
+            {
+                dadosLetra.TraducaoPortugues = traducao;
+                _cache.Set(ChaveCache(musicaId), dadosLetra, OpcoesCacheLetra);
+
+                await _context.Musicas
+                    .Where(m => m.Id == musicaId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(m => m.TraducaoPortugues, traducao));
+            }
+
             return traducao;
         }
 
@@ -211,6 +296,30 @@ namespace CatalogoMusicas.Services
         {
             try
             {
+                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial
+                string? youtubeApiKey = _config["YouTube:ApiKey"];
+                if (!string.IsNullOrWhiteSpace(youtubeApiKey))
+                {
+                    var query = Uri.EscapeDataString($"{artista} {titulo} official audio");
+                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=id&type=video&videoCategoryId=10&maxResults=1&q={query}&key={youtubeApiKey}";
+
+                    var resp = await _http.GetAsync(apiUrl);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                        if (json.RootElement.TryGetProperty("items", out var items) &&
+                            items.GetArrayLength() > 0 &&
+                            items[0].TryGetProperty("id", out var idEl) &&
+                            idEl.TryGetProperty("videoId", out var videoIdEl))
+                        {
+                            var idOficial = videoIdEl.GetString();
+                            if (!string.IsNullOrWhiteSpace(idOficial))
+                                return idOficial;
+                        }
+                    }
+                }
+
+                // 2. Fallback para desenvolvimento enquanto YouTube:ApiKey não está configurada
                 string[] buscas =
                 [
                     $"\"Provided to YouTube\" {artista} {titulo}",
@@ -325,7 +434,7 @@ namespace CatalogoMusicas.Services
                 var jsonEnvio = JsonSerializer.Serialize(corpo);
 
                 // Fallback automático: se o modelo principal oscilar (503/429), tenta o próximo
-                string[] modelos = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"];
+                string[] modelos = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
 
                 foreach (var modelo in modelos)
                 {

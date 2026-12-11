@@ -17,6 +17,14 @@ public partial class Musica
 
     public int DuracaoMs { get; set; }
 
+    public string? YoutubeVideoId { get; set; }
+
+    public string? LetraOriginal { get; set; }
+
+    public string? LrcSincronizado { get; set; }
+
+    public string? TraducaoPortugues { get; set; }
+
     public bool Ativo { get; set; }
 
     public DateTime CriadoEm { get; set; }
