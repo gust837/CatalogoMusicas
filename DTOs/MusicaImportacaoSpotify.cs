@@ -8,7 +8,7 @@ namespace CatalogoMusicas.DTOs
         [StringLength(22)]
         public string SpotifyTrackId { get; set; } = string.Empty;
 
-        [StringLength(1000)]
+        [StringLength(1000, ErrorMessage = "A história/curiosidade pode ter no máximo 1000 caracteres.")]
         public string? Descricao { get; set; }
 
         [Required(ErrorMessage = "Selecione pelo menos um gênero.")]
