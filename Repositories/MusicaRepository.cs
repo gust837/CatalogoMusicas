@@ -124,6 +124,7 @@ namespace CatalogoMusicas.Repositories
 
             musicaExistente.Ativo = true;
             musicaExistente.Descricao = descricao;
+            musicaExistente.YoutubeVideoId = null;
             musicaExistente.AtualizadoEm = DateTime.Now;
 
             musicaExistente.Generos.Clear();

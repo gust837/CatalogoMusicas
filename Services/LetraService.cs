@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using CatalogoMusicas.BdContextCatalogo;
 using CatalogoMusicas.DTOs;
 using Microsoft.EntityFrameworkCore;
@@ -348,37 +349,64 @@ namespace CatalogoMusicas.Services
             var candidatos = new List<string>();
             try
             {
-                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial (até 5 vídeos incorporáveis na mesma 1 chamada)
+                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial
+                //    e ranqueia os 5 resultados pela duração real (evita Shorts, prévias, medleys e covers)
                 string? youtubeApiKey = _config["YouTube:ApiKey"];
                 if (!string.IsNullOrWhiteSpace(youtubeApiKey))
                 {
                     var termo = modoAlternativo
-                        ? $"{artista} {titulo} lyrics"
-                        : $"{artista} {titulo} audio";
+                        ? $"{artista} {titulo} letra"
+                        : $"{artista} {titulo}";
                     var query = Uri.EscapeDataString(termo);
-                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=id&type=video&videoEmbeddable=true&maxResults=5&q={query}&key={youtubeApiKey}";
+                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=5&q={query}&key={youtubeApiKey}";
 
                     var resp = await _http.GetAsync(apiUrl);
                     if (resp.IsSuccessStatusCode)
                     {
-                        using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                        if (json.RootElement.TryGetProperty("items", out var items))
+                        var encontrados = new List<(string Id, string TituloVideo, string Canal)>();
+                        using (var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()))
                         {
-                            foreach (var item in items.EnumerateArray())
+                            if (json.RootElement.TryGetProperty("items", out var items))
                             {
-                                if (item.TryGetProperty("id", out var idEl) &&
-                                    idEl.TryGetProperty("videoId", out var videoIdEl))
+                                foreach (var item in items.EnumerateArray())
                                 {
+                                    if (!item.TryGetProperty("id", out var idEl) ||
+                                        !idEl.TryGetProperty("videoId", out var videoIdEl))
+                                        continue;
+
                                     var idOficial = videoIdEl.GetString();
-                                    if (!string.IsNullOrWhiteSpace(idOficial) && !candidatos.Contains(idOficial))
-                                        candidatos.Add(idOficial);
+                                    if (string.IsNullOrWhiteSpace(idOficial))
+                                        continue;
+
+                                    string tituloVid = string.Empty;
+                                    string canalVid = string.Empty;
+                                    if (item.TryGetProperty("snippet", out var snip))
+                                    {
+                                        tituloVid = snip.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "") : "";
+                                        canalVid = snip.TryGetProperty("channelTitle", out var cEl) ? (cEl.GetString() ?? "") : "";
+                                    }
+
+                                    if (encontrados.All(e => e.Id != idOficial))
+                                        encontrados.Add((idOficial, tituloVid, canalVid));
                                 }
                             }
                         }
-                    }
 
-                    if (candidatos.Count > 0)
-                        return candidatos;
+                        if (encontrados.Count > 0)
+                        {
+                            var ranqueados = await RanquearVideosPorDuracaoAsync(
+                                encontrados,
+                                titulo,
+                                artista,
+                                duracaoSegundos,
+                                youtubeApiKey);
+
+                            if (ranqueados.Count > 0)
+                                return ranqueados;
+
+                            return encontrados.Select(e => e.Id).ToList();
+                        }
+                    }
                 }
 
                 // 2. Fallback para desenvolvimento enquanto YouTube:ApiKey não está configurada
@@ -416,6 +444,117 @@ namespace CatalogoMusicas.Services
             catch
             {
                 return candidatos;
+            }
+        }
+
+        private async Task<List<string>> RanquearVideosPorDuracaoAsync(
+            List<(string Id, string TituloVideo, string Canal)> encontrados,
+            string tituloEsperado,
+            string artistaEsperado,
+            int duracaoEsperadaSegundos,
+            string youtubeApiKey)
+        {
+            try
+            {
+                var idsParam = string.Join(",", encontrados.Select(e => Uri.EscapeDataString(e.Id)));
+                var url = $"https://www.googleapis.com/youtube/v3/videos?part=contentDetails,status&id={idsParam}&key={youtubeApiKey}";
+
+                var resp = await _http.GetAsync(url);
+                if (!resp.IsSuccessStatusCode)
+                    return encontrados.Select(e => e.Id).ToList();
+
+                var detalhes = new Dictionary<string, (int DuracaoSegundos, bool Embeddable)>(StringComparer.Ordinal);
+                using (var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync()))
+                {
+                    if (json.RootElement.TryGetProperty("items", out var items))
+                    {
+                        foreach (var item in items.EnumerateArray())
+                        {
+                            var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(id))
+                                continue;
+
+                            bool embeddable = true;
+                            if (item.TryGetProperty("status", out var statusEl) &&
+                                statusEl.TryGetProperty("embeddable", out var embEl) &&
+                                embEl.ValueKind == JsonValueKind.False)
+                            {
+                                embeddable = false;
+                            }
+
+                            int duracaoSeg = 0;
+                            if (item.TryGetProperty("contentDetails", out var cdEl) &&
+                                cdEl.TryGetProperty("duration", out var durEl))
+                            {
+                                var iso = durEl.GetString();
+                                if (!string.IsNullOrWhiteSpace(iso))
+                                {
+                                    try
+                                    {
+                                        duracaoSeg = (int)Math.Round(XmlConvert.ToTimeSpan(iso).TotalSeconds);
+                                    }
+                                    catch
+                                    {
+                                        duracaoSeg = 0;
+                                    }
+                                }
+                            }
+
+                            detalhes[id] = (duracaoSeg, embeddable);
+                        }
+                    }
+                }
+
+                string tituloNorm = tituloEsperado.ToLowerInvariant();
+                string artistaNorm = artistaEsperado.ToLowerInvariant();
+
+                var pontuados = new List<(string Id, double Score)>();
+
+                foreach (var item in encontrados)
+                {
+                    if (detalhes.TryGetValue(item.Id, out var info) && !info.Embeddable)
+                        continue;
+
+                    int duracaoVid = detalhes.TryGetValue(item.Id, out var d) ? d.DuracaoSegundos : 0;
+
+                    // Ignora Shorts / prévias (< 60s) quando a faixa real tem mais de 90s
+                    if (duracaoEsperadaSegundos >= 90 && duracaoVid > 0 && duracaoVid < 60)
+                        continue;
+
+                    double score = 0;
+
+                    if (duracaoEsperadaSegundos > 0 && duracaoVid > 0)
+                    {
+                        int dif = Math.Abs(duracaoVid - duracaoEsperadaSegundos);
+                        // Quanto menor a diferença de duração em relação ao Spotify, maior a pontuação
+                        score += Math.Max(-120, 100 - (dif * 2.0));
+                    }
+
+                    string tituloVidNorm = item.TituloVideo.ToLowerInvariant();
+                    string canalNorm = item.Canal.ToLowerInvariant();
+
+                    if (tituloVidNorm.Contains(tituloNorm)) score += 25;
+                    if (tituloVidNorm.Contains(artistaNorm) || canalNorm.Contains(artistaNorm)) score += 20;
+                    if (canalNorm.EndsWith("- topic")) score += 25;
+                    if (tituloVidNorm.Contains("cover") || tituloVidNorm.Contains("karaoke") ||
+                        tituloVidNorm.Contains("react") || tituloVidNorm.Contains("#shorts") ||
+                        tituloVidNorm.Contains("prévia") || tituloVidNorm.Contains("previa") ||
+                        tituloVidNorm.Contains("teaser") || tituloVidNorm.Contains("trecho"))
+                    {
+                        score -= 80;
+                    }
+
+                    pontuados.Add((item.Id, score));
+                }
+
+                return pontuados
+                    .OrderByDescending(p => p.Score)
+                    .Select(p => p.Id)
+                    .ToList();
+            }
+            catch
+            {
+                return encontrados.Select(e => e.Id).ToList();
             }
         }
 
