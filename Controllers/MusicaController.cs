@@ -84,6 +84,13 @@ namespace CatalogoMusicas.Controllers
             if (trackSpotify == null)
                 return NotFound(new { mensagem = "Música não encontrada na API do Spotify." });
 
+            var artistaPrincipal = trackSpotify.Artistas.FirstOrDefault().Nome;
+            if (!string.IsNullOrWhiteSpace(artistaPrincipal) &&
+                await _musicaRepository.ExistePorTituloEArtistaAsync(trackSpotify.Titulo, artistaPrincipal))
+            {
+                return Conflict(new { mensagem = $"\"{trackSpotify.Titulo}\" de {artistaPrincipal} já está cadastrada no catálogo (outra versão/lançamento)." });
+            }
+
             var album = await _musicaRepository.ObterOuCriarAlbumAsync(
                 trackSpotify.AlbumTitulo,
                 trackSpotify.AlbumSpotifyId,

@@ -16,6 +16,8 @@ namespace CatalogoMusicas.Interfaces
 
         Task<Musica?> BuscarPorSpotifyId(string spotifyId);
 
+        Task<bool> ExistePorTituloEArtistaAsync(string titulo, string artistaPrincipal);
+
         Task<(List<Musica> musicas, int total)> ListarPaginado(
             int pagina = 1,
             int tamanhoPagina = 10,

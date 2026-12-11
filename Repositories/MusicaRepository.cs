@@ -67,6 +67,21 @@ namespace CatalogoMusicas.Repositories
             return await _context.Musicas.AsNoTracking().FirstOrDefaultAsync(m => m.SpotifyId == spotifyId);
         }
 
+        public async Task<bool> ExistePorTituloEArtistaAsync(string titulo, string artistaPrincipal)
+        {
+            var tituloLimpo = titulo.Trim();
+            var artistaLimpo = artistaPrincipal.Trim();
+            if (string.IsNullOrWhiteSpace(tituloLimpo) || string.IsNullOrWhiteSpace(artistaLimpo))
+                return false;
+
+            return await _context.Musicas
+                .AsNoTracking()
+                .AnyAsync(m =>
+                    m.Ativo &&
+                    m.Titulo == tituloLimpo &&
+                    m.MusicaArtista.Any(ma => ma.Ordem == 1 && ma.Artista.Nome == artistaLimpo));
+        }
+
         public async Task Cadastrar(Musica musica)
         {
             await _context.Musicas.AddAsync(musica);
