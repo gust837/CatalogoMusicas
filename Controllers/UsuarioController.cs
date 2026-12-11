@@ -343,6 +343,9 @@ namespace CatalogoMusicas.Controllers
             if (string.IsNullOrWhiteSpace(dto.Senha))
                 return BadRequest(new { mensagem = "A senha é obrigatória para cadastrar um novo usuário." });
 
+            if (!string.Equals(dto.Perfil, "USER", StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { mensagem = "Não é permitido cadastrar novos usuários com perfil ADMIN." });
+
             var emailNormalizado = dto.Email.Trim();
             var emailExistente = await _usuarioRepository.BuscarPorEmail(emailNormalizado);
             if (emailExistente != null)
@@ -353,7 +356,7 @@ namespace CatalogoMusicas.Controllers
                 Nome = dto.Nome.Trim(),
                 Email = emailNormalizado,
                 SenhaHash = dto.Senha,
-                Perfil = dto.Perfil,
+                Perfil = "USER",
                 Ativo = dto.Ativo,
                 CriadoEm = DateTime.Now
             };
@@ -373,6 +376,12 @@ namespace CatalogoMusicas.Controllers
             if (usuarioExistente == null)
                 return NotFound(new { mensagem = "Usuário não encontrado." });
 
+            if (!string.Equals(usuarioExistente.Perfil, "ADMIN", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(dto.Perfil, "ADMIN", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { mensagem = "Não é permitido alterar o perfil de um usuário para ADMIN." });
+            }
+
             var emailNormalizado = dto.Email.Trim();
             var usuarioMesmoEmail = await _usuarioRepository.BuscarPorEmail(emailNormalizado);
             if (usuarioMesmoEmail != null && usuarioMesmoEmail.Id != id)
@@ -383,7 +392,7 @@ namespace CatalogoMusicas.Controllers
                 Nome = dto.Nome.Trim(),
                 Email = emailNormalizado,
                 SenhaHash = dto.Senha ?? string.Empty,
-                Perfil = dto.Perfil,
+                Perfil = usuarioExistente.Perfil,
                 Ativo = dto.Ativo
             };
 
