@@ -145,6 +145,34 @@ namespace CatalogoMusicas.Controllers
             return Ok(resultado);
         }
 
+        [HttpGet("{id:int}/audio-alternativo")]
+        [AllowAnonymous]
+        [EnableRateLimiting("externo")]
+        public async Task<IActionResult> ObterAudioAlternativo(int id, [FromQuery] string? excluir = null)
+        {
+            var musica = await _musicaRepository.BuscarPorId(id);
+            if (musica == null)
+                return NotFound(new { mensagem = "Música não encontrada." });
+
+            var artistaPrincipal = musica.MusicaArtista
+                .OrderBy(ma => ma.Ordem)
+                .Select(ma => ma.Artista.Nome)
+                .FirstOrDefault() ?? string.Empty;
+
+            var excluirLista = string.IsNullOrWhiteSpace(excluir)
+                ? []
+                : excluir.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            var candidatos = await _letraService.ObterYoutubeAlternativosAsync(
+                musica.Id,
+                musica.Titulo,
+                artistaPrincipal,
+                musica.DuracaoMs,
+                excluirLista);
+
+            return Ok(new { youtubeCandidatos = candidatos });
+        }
+
         [HttpGet("{id:int}/traducao")]
         [AllowAnonymous]
         [EnableRateLimiting("externo")]

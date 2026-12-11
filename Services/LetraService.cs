@@ -58,6 +58,9 @@ namespace CatalogoMusicas.Services
             string? lrcSincronizado = salvoNoBanco?.LrcSincronizado;
             string? youtubeId = salvoNoBanco?.YoutubeVideoId;
             string? traducaoPortugues = salvoNoBanco?.TraducaoPortugues;
+            var youtubeCandidatos = new List<string>();
+            if (!string.IsNullOrWhiteSpace(youtubeId))
+                youtubeCandidatos.Add(youtubeId);
 
             bool precisaBuscarLetra = string.IsNullOrWhiteSpace(letraOriginal) && string.IsNullOrWhiteSpace(lrcSincronizado);
             bool precisaBuscarYoutube = string.IsNullOrWhiteSpace(youtubeId);
@@ -71,8 +74,8 @@ namespace CatalogoMusicas.Services
                     ? BuscarNaLrclibAsync(tituloLimpo, artista, albumTitulo, duracaoSegundos)
                     : null;
 
-                Task<string?>? tarefaYoutube = precisaBuscarYoutube
-                    ? BuscarYoutubeVideoIdAsync(tituloLimpo, artista, duracaoSegundos)
+                Task<List<string>>? tarefaYoutube = precisaBuscarYoutube
+                    ? BuscarYoutubeCandidatosAsync(tituloLimpo, artista, duracaoSegundos)
                     : null;
 
                 if (tarefaLrclib != null && tarefaYoutube != null)
@@ -97,10 +100,11 @@ namespace CatalogoMusicas.Services
 
                 if (tarefaYoutube != null)
                 {
-                    var novoYoutubeId = await tarefaYoutube;
-                    if (!string.IsNullOrWhiteSpace(novoYoutubeId))
+                    var candidatos = await tarefaYoutube;
+                    if (candidatos.Count > 0)
                     {
-                        youtubeId = novoYoutubeId;
+                        youtubeCandidatos = candidatos;
+                        youtubeId = candidatos[0];
                         houveNovosDados = true;
                     }
                 }
@@ -131,6 +135,7 @@ namespace CatalogoMusicas.Services
                 Titulo = titulo,
                 Artista = artista,
                 YoutubeVideoId = youtubeId,
+                YoutubeCandidatos = youtubeCandidatos,
                 TemSincronia = linhas.Count > 0,
                 LetraOriginal = textoBase,
                 TraducaoPortugues = traducaoPortugues,
@@ -292,43 +297,94 @@ namespace CatalogoMusicas.Services
             return (plain, synced);
         }
 
-        private async Task<string?> BuscarYoutubeVideoIdAsync(string titulo, string artista, int duracaoSegundos)
+        public async Task<List<string>> ObterYoutubeAlternativosAsync(
+            int musicaId,
+            string titulo,
+            string artista,
+            int duracaoMs,
+            IEnumerable<string> excluirIds)
         {
+            var excluidos = new HashSet<string>(
+                excluirIds.Where(id => !string.IsNullOrWhiteSpace(id)),
+                StringComparer.Ordinal);
+
+            string tituloLimpo = LimparTituloSpotify(titulo);
+            int duracaoSegundos = duracaoMs > 0 ? (int)Math.Round(duracaoMs / 1000.0) : 0;
+
+            var candidatos = await BuscarYoutubeCandidatosAsync(
+                tituloLimpo,
+                artista,
+                duracaoSegundos,
+                modoAlternativo: true);
+
+            var filtrados = candidatos
+                .Where(id => !excluidos.Contains(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            if (filtrados.Count > 0)
+            {
+                await _context.Musicas
+                    .Where(m => m.Id == musicaId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(m => m.YoutubeVideoId, filtrados[0]));
+
+                if (_cache.TryGetValue(ChaveCache(musicaId), out LetraRespostaDTO? emCache) && emCache != null)
+                {
+                    emCache.YoutubeVideoId = filtrados[0];
+                    emCache.YoutubeCandidatos = filtrados;
+                    _cache.Set(ChaveCache(musicaId), emCache, OpcoesCacheLetra);
+                }
+            }
+
+            return filtrados;
+        }
+
+        private async Task<List<string>> BuscarYoutubeCandidatosAsync(
+            string titulo,
+            string artista,
+            int duracaoSegundos,
+            bool modoAlternativo = false)
+        {
+            var candidatos = new List<string>();
             try
             {
-                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial (somente vídeos incorporáveis)
+                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial (até 5 vídeos incorporáveis na mesma 1 chamada)
                 string? youtubeApiKey = _config["YouTube:ApiKey"];
                 if (!string.IsNullOrWhiteSpace(youtubeApiKey))
                 {
-                    var query = Uri.EscapeDataString($"{artista} {titulo} official audio");
-                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=id&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=1&q={query}&key={youtubeApiKey}";
+                    var termo = modoAlternativo
+                        ? $"{artista} {titulo} lyrics"
+                        : $"{artista} {titulo} audio";
+                    var query = Uri.EscapeDataString(termo);
+                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=id&type=video&videoEmbeddable=true&maxResults=5&q={query}&key={youtubeApiKey}";
 
                     var resp = await _http.GetAsync(apiUrl);
                     if (resp.IsSuccessStatusCode)
                     {
                         using var json = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-                        if (json.RootElement.TryGetProperty("items", out var items) &&
-                            items.GetArrayLength() > 0 &&
-                            items[0].TryGetProperty("id", out var idEl) &&
-                            idEl.TryGetProperty("videoId", out var videoIdEl))
+                        if (json.RootElement.TryGetProperty("items", out var items))
                         {
-                            var idOficial = videoIdEl.GetString();
-                            if (!string.IsNullOrWhiteSpace(idOficial))
-                                return idOficial;
+                            foreach (var item in items.EnumerateArray())
+                            {
+                                if (item.TryGetProperty("id", out var idEl) &&
+                                    idEl.TryGetProperty("videoId", out var videoIdEl))
+                                {
+                                    var idOficial = videoIdEl.GetString();
+                                    if (!string.IsNullOrWhiteSpace(idOficial) && !candidatos.Contains(idOficial))
+                                        candidatos.Add(idOficial);
+                                }
+                            }
                         }
                     }
+
+                    if (candidatos.Count > 0)
+                        return candidatos;
                 }
 
                 // 2. Fallback para desenvolvimento enquanto YouTube:ApiKey não está configurada
-                string[] buscas =
-                [
-                    $"\"Provided to YouTube\" {artista} {titulo}",
-                    $"{artista} {titulo} official audio",
-                    $"{artista} {titulo} áudio oficial"
-                ];
-
-                string? melhorVideoId = null;
-                int menorDiferenca = int.MaxValue;
+                string[] buscas = modoAlternativo
+                    ? [$"{artista} {titulo} lyrics", $"{artista} {titulo} letra"]
+                    : [$"\"Provided to YouTube\" {artista} {titulo}", $"{artista} {titulo} official audio", $"{artista} {titulo} lyrics"];
 
                 foreach (var busca in buscas)
                 {
@@ -339,34 +395,27 @@ namespace CatalogoMusicas.Services
                         html,
                         @"""videoRenderer"":\{""videoId"":""(?<id>[a-zA-Z0-9_-]{11})"".*?""lengthText"":\{.*?""simpleText"":""(?<len>\d+:\d{2})""\}");
 
-                    foreach (Match m in matches.Take(5))
+                    foreach (Match m in matches.Take(6))
                     {
                         string id = m.Groups["id"].Value;
                         int segundosVideo = ConverterMinutosSegundos(m.Groups["len"].Value);
 
-                        if (duracaoSegundos <= 0)
-                            return id;
+                        if (duracaoSegundos > 0 && Math.Abs(segundosVideo - duracaoSegundos) > 45)
+                            continue;
 
-                        int diferenca = Math.Abs(segundosVideo - duracaoSegundos);
-                        if (diferenca <= 2)
-                            return id;
+                        if (!candidatos.Contains(id))
+                            candidatos.Add(id);
 
-                        if (diferenca < menorDiferenca)
-                        {
-                            menorDiferenca = diferenca;
-                            melhorVideoId = id;
-                        }
+                        if (candidatos.Count >= 5)
+                            return candidatos;
                     }
-
-                    if (melhorVideoId != null && menorDiferenca <= 5)
-                        return melhorVideoId;
                 }
 
-                return melhorVideoId;
+                return candidatos;
             }
             catch
             {
-                return null;
+                return candidatos;
             }
         }
 
