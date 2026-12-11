@@ -84,7 +84,27 @@ namespace CatalogoMusicas.Repositories
             }
         }
 
-        public async Task<(List<Musica> musicas, int total)> ListarPaginado(int pagina = 1, int tamanhoPagina = 10, string? busca = null, int? generoId = null)
+        public async Task<int> DeletarLogicoEmLote(IEnumerable<int> ids)
+        {
+            var idsUnicos = ids.Where(id => id > 0).Distinct().ToList();
+            if (idsUnicos.Count == 0)
+                return 0;
+
+            var agora = DateTime.Now;
+            return await _context.Musicas
+                .Where(m => idsUnicos.Contains(m.Id) && m.Ativo)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(m => m.Ativo, false)
+                    .SetProperty(m => m.AtualizadoEm, agora));
+        }
+
+        public async Task<(List<Musica> musicas, int total)> ListarPaginado(
+            int pagina = 1,
+            int tamanhoPagina = 10,
+            string? busca = null,
+            int? generoId = null,
+            string? artista = null,
+            string? ordenacao = null)
         {
             if (pagina < 1) pagina = 1;
             if (tamanhoPagina < 1) tamanhoPagina = 10;
@@ -105,7 +125,8 @@ namespace CatalogoMusicas.Repositories
                 query = query.Where(m =>
                     m.Titulo.Contains(termo) ||
                     (m.Album != null && m.Album.Titulo.Contains(termo)) ||
-                    m.MusicaArtista.Any(ma => ma.Artista.Nome.Contains(termo)));
+                    m.MusicaArtista.Any(ma => ma.Artista.Nome.Contains(termo)) ||
+                    m.Generos.Any(g => g.Nome.Contains(termo)));
             }
 
             if (generoId.HasValue && generoId.Value > 0)
@@ -113,10 +134,24 @@ namespace CatalogoMusicas.Repositories
                 query = query.Where(m => m.Generos.Any(g => g.Id == generoId.Value));
             }
 
+            if (!string.IsNullOrWhiteSpace(artista))
+            {
+                var artistaLimpo = artista.Trim();
+                query = query.Where(m => m.MusicaArtista.Any(ma => ma.Artista.Nome == artistaLimpo));
+            }
+
             int total = await query.CountAsync();
 
-            var itens = await query.OrderBy(m => m.Titulo)
-                .ThenBy(m => m.Id)
+            var queryOrdenada = (ordenacao ?? "recente").Trim().ToLowerInvariant() switch
+            {
+                "titulo" => query.OrderBy(m => m.Titulo).ThenBy(m => m.Id),
+                "ano" => query.OrderByDescending(m => m.Album != null ? m.Album.DataLancamento : null)
+                              .ThenBy(m => m.Titulo)
+                              .ThenBy(m => m.Id),
+                _ => query.OrderByDescending(m => m.Id)
+            };
+
+            var itens = await queryOrdenada
                 .Skip((pagina - 1) * tamanhoPagina)
                 .Take(tamanhoPagina)
                 .ToListAsync();

@@ -10,12 +10,19 @@ namespace CatalogoMusicas.Interfaces
 
         Task DeletarLogico(int id);
 
+        Task<int> DeletarLogicoEmLote(IEnumerable<int> ids);
+
         Task<Musica?> BuscarPorId(int id);
 
         Task<Musica?> BuscarPorSpotifyId(string spotifyId);
 
-        Task<(List<Musica> musicas, int total)> ListarPaginado(int pagina = 1, int tamanhoPagina = 10, 
-            string? busca = null, int? generoId = null);
+        Task<(List<Musica> musicas, int total)> ListarPaginado(
+            int pagina = 1,
+            int tamanhoPagina = 10,
+            string? busca = null,
+            int? generoId = null,
+            string? artista = null,
+            string? ordenacao = null);
 
         Task<Artista> ObterOuCriarArtistaAsync(string nome, string? spotifyId = null, string? imageUrl = null);
 

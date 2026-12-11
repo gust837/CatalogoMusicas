@@ -296,12 +296,12 @@ namespace CatalogoMusicas.Services
         {
             try
             {
-                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial
+                // 1. Se YouTube:ApiKey estiver configurada, usa a YouTube Data API v3 oficial (somente vídeos incorporáveis)
                 string? youtubeApiKey = _config["YouTube:ApiKey"];
                 if (!string.IsNullOrWhiteSpace(youtubeApiKey))
                 {
                     var query = Uri.EscapeDataString($"{artista} {titulo} official audio");
-                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=id&type=video&videoCategoryId=10&maxResults=1&q={query}&key={youtubeApiKey}";
+                    var apiUrl = $"https://www.googleapis.com/youtube/v3/search?part=id&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=1&q={query}&key={youtubeApiKey}";
 
                     var resp = await _http.GetAsync(apiUrl);
                     if (resp.IsSuccessStatusCode)

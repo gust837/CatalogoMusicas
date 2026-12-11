@@ -36,9 +36,17 @@ namespace CatalogoMusicas.Controllers
             [FromQuery] int pagina = 1,
             [FromQuery] int tamanhoPagina = 10,
             [FromQuery] string? busca = null,
-            [FromQuery] int? generoId = null)
+            [FromQuery] int? generoId = null,
+            [FromQuery] string? artista = null,
+            [FromQuery] string? ordenacao = null)
         {
-            var (musicas, total) = await _musicaRepository.ListarPaginado(pagina, tamanhoPagina, busca, generoId);
+            var (musicas, total) = await _musicaRepository.ListarPaginado(
+                pagina,
+                tamanhoPagina,
+                busca,
+                generoId,
+                artista,
+                ordenacao);
 
             return Ok(new
             {
@@ -130,8 +138,10 @@ namespace CatalogoMusicas.Controllers
                 artistaPrincipal,
                 musica.Album?.Titulo,
                 musica.DuracaoMs);
-            if (resultado.LetraOriginal == null && resultado.LinhasSincronizadas.Count == 0)
-                return NotFound(new { mensagem = "Letra não encontrada para esta música." });
+            if (resultado.LetraOriginal == null &&
+                resultado.LinhasSincronizadas.Count == 0 &&
+                string.IsNullOrWhiteSpace(resultado.YoutubeVideoId))
+                return NotFound(new { mensagem = "Letra e áudio não encontrados para esta música." });
             return Ok(resultado);
         }
 
@@ -265,5 +275,18 @@ namespace CatalogoMusicas.Controllers
             await _musicaRepository.DeletarLogico(id);
             return NoContent();
         }
+
+        [HttpPost("excluir-lote")]
+        [Authorize(Roles = "ADMIN")]
+        public async Task<IActionResult> ExcluirEmLote([FromBody] ExcluirMusicasLoteDTO dto)
+        {
+            if (dto.Ids == null || dto.Ids.Count == 0)
+                return BadRequest(new { mensagem = "Selecione pelo menos uma música para excluir." });
+
+            var removidas = await _musicaRepository.DeletarLogicoEmLote(dto.Ids);
+            return Ok(new { removidas });
+        }
     }
+
+    public record ExcluirMusicasLoteDTO(List<int> Ids);
 }
