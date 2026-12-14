@@ -337,27 +337,26 @@ namespace CatalogoMusicas.Controllers
         }
 
         [HttpPost]
-        [Authorize(Roles = "ADMIN")]
+        [AllowAnonymous]
         public async Task<IActionResult> Cadastrar([FromBody] UsuarioDTO dto)
         {
             if (string.IsNullOrWhiteSpace(dto.Senha))
                 return BadRequest(new { mensagem = "A senha é obrigatória para cadastrar um novo usuário." });
-
-            if (!string.Equals(dto.Perfil, "USER", StringComparison.OrdinalIgnoreCase))
-                return BadRequest(new { mensagem = "Não é permitido cadastrar novos usuários com perfil ADMIN." });
 
             var emailNormalizado = dto.Email.Trim();
             var emailExistente = await _usuarioRepository.BuscarPorEmail(emailNormalizado);
             if (emailExistente != null)
                 return Conflict(new { mensagem = "Este email já está cadastrado." });
 
+            var ehAdmin = User.IsInRole("ADMIN");
+
             var novoUsuario = new Usuario
             {
                 Nome = dto.Nome.Trim(),
                 Email = emailNormalizado,
                 SenhaHash = dto.Senha,
-                Perfil = "USER",
-                Ativo = dto.Ativo,
+                Perfil = ehAdmin ? dto.Perfil : "USER",
+                Ativo = ehAdmin ? dto.Ativo : true,
                 CriadoEm = DateTime.Now
             };
 
